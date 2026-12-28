@@ -84,6 +84,17 @@ Formatos: ogg, opus, oga, mp3, m4a, mp4, wav, webm, flac, mpeg y mpga.
 
 Estados: `en_curso`, `esperando_revision`, `aprobado`, `tope_de_cambios`, `sin_respuesta`, `audio_vacio` y `fallo`.
 
+## Pruebas
+
+Con PostgreSQL corriendo (`docker compose up -d`):
+
+```powershell
+.venv\Scripts\python -m pip install -r requirements-dev.txt
+.venv\Scripts\python -m pytest
+```
+
+No llaman a Groq ni a OpenRouter: sus respuestas están simuladas. Usan una base separada, `asistente_test`, que se crea sola, y se detienen si la conexión apunta a otra. En GitHub corren en cada Pull Request y en cada push a `main`.
+
 ## Límites conocidos
 
 - **No tiene login:** cualquiera que acceda a la API puede usarla. Está pensada para correr en tu computadora.
