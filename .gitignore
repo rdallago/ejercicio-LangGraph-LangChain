@@ -1,0 +1,14 @@
+.env
+.venv/
+__pycache__/
+*.ogg
+*.opus
+*.oga
+*.mp3
+*.m4a
+*.wav
+*.mp4
+*.webm
+*.flac
+*.mpeg
+*.mpga
