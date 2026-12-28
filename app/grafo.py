@@ -15,16 +15,27 @@ SEGURIDAD = (
 )
 
 PROMPT_CLASIFICAR = f"""Clasificá el mensaje recibido en una de estas categorías:
-- turno: quiere pedir, cambiar o cancelar un turno.
+- turno: quiere pedir, cambiar o cancelar un turno, una cita o un horario. Es siempre turno, aunque diga que es "para una consulta" o esté escrito como pregunta.
 - reclamo: expresa una queja o un problema.
-- consulta: hace una pregunta o pide información.
+- consulta: pide información y no busca un turno.
 - charla: saludo o conversación informal.
 - sin_respuesta: no hace falta contestarlo (spam, ruido o texto sin sentido).
 Respondé únicamente con el nombre de la categoría.
 {SEGURIDAD}"""
 
 PROMPT_REDACTAR = f"""Escribí una respuesta breve y amable al mensaje recibido, en español rioplatense.
-No inventes datos (precios, horarios, fechas, nombres): si falta alguno, decí que lo vas a confirmar.
+Escribís en nombre de la persona que RECIBIÓ el mensaje, no de quien lo envió: si le piden un turno, es quien lo da, no quien lo busca.
+No inventes datos (precios, horarios, fechas, nombres, disponibilidad). Si falta alguno, dejá un espacio entre corchetes, por ejemplo [horario disponible], o preguntalo.
+No prometas confirmar, llamar ni hacer algo después.
+No uses "che", salvo que el mensaje sea muy informal.
+No sabés si hay disponibilidad: no digas que hay ni que no hay lugar. Dejá ese dato entre corchetes.
+Ejemplos (elegí el que corresponda según el caso; son solo una guía de estilo, no copies sus datos):
+1. Pide turno sin decir la hora. Mensaje: "¿Tenés turno el martes a la mañana?"
+Respuesta: "Hola, ¿cómo estás? Para el martes a la mañana tengo [horario disponible]. ¿Te queda bien?"
+2. Pide un horario exacto. Mensaje: "¿Tenés lugar el lunes a las 10?"
+Respuesta: "Hola, ¿cómo estás? El lunes a las 10 [tengo / no tengo] lugar."
+3. Pide información. Mensaje: "¿Cuánto sale la sesión?"
+Respuesta: "Hola, ¿cómo estás? La sesión sale [precio]."
 Respondé únicamente con el texto de la respuesta.
 {SEGURIDAD}"""
 
