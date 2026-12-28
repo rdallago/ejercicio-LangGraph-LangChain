@@ -1,5 +1,4 @@
-name: asistente-audios-LanGraph
-
+name: asistente-audios-langraph
 services:
   db:
     image: postgres:16
