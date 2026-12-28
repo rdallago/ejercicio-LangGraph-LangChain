@@ -1,10 +1,14 @@
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
 from groq import Groq
 from langchain_openrouter import ChatOpenRouter
+from langsmith import traceable
 
 load_dotenv(override=True)
+# Si LangSmith no responde, que la app igual pueda cerrarse sin quedar esperando.
+os.environ.setdefault("LANGSMITH_USE_DAEMON", "true")
 
 MODELO = "openrouter/free"  # o uno que termine en ":free"
 if MODELO != "openrouter/free" and not MODELO.endswith(":free"):
@@ -27,6 +31,8 @@ def sin_voz(segmento: dict) -> bool:
     )
 
 
+# En LangSmith aparece como un paso propio. Se envía la ruta, no el archivo de audio.
+@traceable
 def transcribir_audio(ruta: str) -> str:
     archivo = Path(ruta)
     respuesta = groq.audio.transcriptions.create(
