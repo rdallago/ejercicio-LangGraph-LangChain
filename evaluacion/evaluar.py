@@ -10,11 +10,9 @@ import re
 import sys
 import time
 from contextlib import contextmanager
-from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Thread
 from typing import NamedTuple
 
 import httpx
@@ -28,6 +26,7 @@ from openrouter.utils import RetryConfig
 
 from app import servicios  # también carga .env
 from app.grafo import clasificar, redactar
+from app.servicios import TiempoVencido, con_limite
 
 # Juez fijo, con plan gratuito y directo en la API de Google. La app no lo usa.
 JUEZ = "gemini-3.5-flash-lite"
@@ -38,7 +37,8 @@ CASOS = Path(__file__).with_name("casos.json")
 DATASET = "asistente-audios-borradores"
 PAUSA = 4  # segundos entre llamadas: el límite gratuito es de 20 por minuto
 ESPERA_429 = 20  # segundos antes de reintentar si el juez está saturado
-LIMITE_LLAMADA = 120  # segundos en total para cada llamada a un modelo
+# Segundos en total para cada llamada. Las de la app se cortan antes: servicios.LIMITE_MODELO.
+LIMITE_LLAMADA = 120
 LIMITE_GUARDADO = 15  # segundos en total para guardar las notas de un caso en LangSmith
 LIMITE_CIERRE = 30  # segundos en total para cerrar el experimento en LangSmith
 
@@ -130,38 +130,6 @@ def crear_modelo_app(**opciones) -> ChatOpenRouter:
 
 class Corte(Exception):
     """No hay que seguir: se agotó el límite, la key no sirve o se cortó con Ctrl+C."""
-
-
-class TiempoVencido(Exception):
-    """Algo tardó más que su límite total."""
-
-
-def con_limite(funcion, segundos: float):
-    """Ejecuta funcion y deja de esperarla cuando se cumple el tiempo total.
-
-    El timeout de la conexión no alcanza: se reinicia cada vez que llega algún dato.
-    """
-    salida = {}
-
-    def ejecutar():
-        try:
-            salida["valor"] = funcion()
-        except BaseException as error:
-            salida["error"] = error
-
-    # daemon=True: si queda colgado, no impide que el programa termine.
-    # copy_context: conserva la traza de LangSmith dentro del hilo.
-    hilo = Thread(target=copy_context().run, args=(ejecutar,), daemon=True)
-    hilo.start()
-    vence = time.monotonic() + segundos
-    # Esperas cortas: en Windows, una larga no deja que Ctrl+C actúe enseguida.
-    while hilo.is_alive() and (resto := vence - time.monotonic()) > 0:
-        hilo.join(min(resto, 0.2))
-    if "error" in salida:
-        raise salida["error"]
-    if "valor" not in salida:
-        raise TiempoVencido(f"No terminó en {segundos:g} segundos.")
-    return salida["valor"]
 
 
 def error_de_google(error: Exception) -> dict:

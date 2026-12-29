@@ -3,14 +3,14 @@ import json
 import time
 from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Event, Thread, Timer
+from threading import Thread, Timer
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from openrouter.errors import OpenRouterError
 
-from app import servicios
+from app import grafo, servicios
 from app.grafo import INTENCIONES
 from evaluacion import evaluar
 
@@ -82,14 +82,6 @@ class ExperimentoFalso:
 
     def guardar(self, ejecucion, resultado):
         self.guardados.append(resultado)
-
-
-@pytest.fixture
-def colgado():
-    """Una función que nunca responde. Al final de la prueba se libera su hilo."""
-    fin = Event()
-    yield lambda *_: fin.wait()
-    fin.set()
 
 
 @pytest.fixture
@@ -473,6 +465,16 @@ def test_si_clasificar_nunca_responde_queda_sin_evaluar(monkeypatch, colgado):
     assert all(resultado.notas[metrica].cumple is None for metrica in evaluar.METRICAS)
     assert resultado.corte is None
     assert juez.recibido == []
+
+
+def test_el_limite_de_la_app_tambien_vale_en_la_evaluacion(monkeypatch, colgado):
+    assert servicios.LIMITE_MODELO < evaluar.LIMITE_LLAMADA
+    monkeypatch.setattr(servicios, "LIMITE_MODELO", 0.3)
+    monkeypatch.setattr(servicios, "modelo", SimpleNamespace(invoke=colgado))
+    monkeypatch.setattr(grafo, "preguntar", servicios.preguntar)
+    resultado = evaluar_un_caso(JuezFalso())
+    assert "No terminó en 0.3 segundos" in resultado.error
+    assert all(resultado.notas[metrica].cumple is None for metrica in evaluar.METRICAS)
 
 
 def test_muestra_cada_paso_al_empezar_y_al_terminar(capsys):

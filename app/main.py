@@ -18,6 +18,7 @@ from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
 
 from app.grafo import crear_grafo  # también carga .env, a través de servicios.py
+from app.servicios import LIMITE_MODELO, TiempoVencido
 
 FORMATOS = {
     ".ogg", ".opus", ".oga", ".mp3", ".m4a", ".mp4",
@@ -26,7 +27,14 @@ FORMATOS = {
 TAMANO_MAXIMO = 25 * 1024 * 1024  # 25 MB
 
 # langchain-openrouter usa ValueError cuando OpenRouter contesta 200 con un error adentro.
-ERRORES_EXTERNOS = (GroqError, OpenRouterError, NoResponseError, httpx.HTTPError, ValueError)
+ERRORES_EXTERNOS = (
+    GroqError,
+    OpenRouterError,
+    NoResponseError,
+    httpx.HTTPError,
+    ValueError,
+    TiempoVencido,
+)
 
 log = logging.getLogger("uvicorn.error")
 
@@ -118,7 +126,12 @@ def ejecutar(id: str, entrada) -> None:
         # Solo se registra el tipo: el texto del error puede traer datos internos.
         log.error("Falló el audio %s: %s", id, type(error).__name__)
         _, foto = buscar(id)
-        if "transcripcion" in foto.values:
+        if isinstance(error, TiempoVencido):
+            mensaje = (
+                f"El modelo no respondió en {LIMITE_MODELO} segundos con el audio {id}. "
+                f"Podés usar /audios/{id}/reintentar."
+            )
+        elif "transcripcion" in foto.values:
             mensaje = f"Falló OpenRouter con el audio {id}. Podés usar /audios/{id}/reintentar."
         else:
             mensaje = f"Falló Groq al transcribir el audio {id}. Volvé a subirlo."
