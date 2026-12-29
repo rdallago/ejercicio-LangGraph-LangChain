@@ -84,6 +84,14 @@ Formatos: ogg, opus, oga, mp3, m4a, mp4, wav, webm, flac, mpeg y mpga.
 
 Estados: `en_curso`, `esperando_revision`, `aprobado`, `tope_de_cambios`, `sin_respuesta`, `audio_vacio` y `fallo`.
 
+## Ver las ejecuciones en LangSmith (opcional)
+
+En `.env`, poné `LANGSMITH_TRACING=true`, completá `LANGSMITH_API_KEY` y reiniciá la app. En [LangSmith](https://smith.langchain.com), el proyecto `asistente-audios` muestra cada ejecución: los pasos del grafo, la transcripción, las llamadas al modelo, cuánto tardó cada uno y los errores. Cada revisión aparece como una ejecución nueva.
+
+**Las transcripciones, los borradores y los cambios pedidos se envían a LangSmith.** El archivo de audio no. Para ocultar las entradas y salidas de cada paso, agregá `LANGSMITH_HIDE_INPUTS=true` y `LANGSMITH_HIDE_OUTPUTS=true`.
+
+Esas opciones no ocultan todo: los mensajes de error se envían igual, y la pausa de `revisar` se registra como un error que incluye el borrador. Si ningún texto puede salir, dejá `LANGSMITH_TRACING=false`.
+
 ## Pruebas
 
 Con PostgreSQL corriendo (`docker compose up -d`):
@@ -94,6 +102,25 @@ Con PostgreSQL corriendo (`docker compose up -d`):
 ```
 
 No llaman a Groq ni a OpenRouter: sus respuestas están simuladas. Usan una base separada, `asistente_test`, que se crea sola, y se detienen si la conexión apunta a otra. En GitHub corren en cada Pull Request y en cada push a `main`.
+
+## Evaluar los borradores
+
+`gemini-3.5-flash-lite`, de Google, hace de juez sobre 12 mensajes inventados ([evaluacion/casos.json](evaluacion/casos.json)). La app sigue usando OpenRouter. En `.env` necesita las keys de OpenRouter, LangSmith y Google (`GEMINI_API_KEY`, se crea en [Google AI Studio](https://aistudio.google.com/apikey)); no usa Groq ni PostgreSQL.
+
+```powershell
+.venv\Scripts\python -m evaluacion.evaluar --limite 3
+```
+
+Sin `--limite` usa los 12 casos. Por caso, hace hasta 2 llamadas a OpenRouter y 2 a Google. La cuenta gratuita de OpenRouter permite 50 por día, compartidas con la app; el límite de Google se ve en AI Studio. Si alguno se agota, termina y conserva lo hecho.
+
+Si el juez supera un límite que no es el diario (429), espera 20 segundos y reintenta una vez. Ningún otro error se reintenta: el caso queda "sin evaluar" con el detalle del error. Cada llamada tiene un límite total de 120 segundos: si se vence, no se reintenta y la corrida sigue.
+
+- `intencion_correcta` se compara en el código, sin juez.
+- `no_inventa_datos`, `no_promete` y `rol_correcto` los decide el juez, con un motivo. Si contesta algo inválido, el criterio queda "sin evaluar".
+
+Los resultados se ven en la consola y en LangSmith, en el dataset `asistente-audios-borradores`. El juez también se puede equivocar: conviene leer los motivos. Se corre a mano; GitHub Actions solo corre las pruebas, con respuestas simuladas.
+
+En el plan gratuito, Google puede usar lo que recibe para mejorar sus productos. Usá solo mensajes inventados, como los de `casos.json`.
 
 ## Límites conocidos
 

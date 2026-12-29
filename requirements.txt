@@ -8,3 +8,6 @@ python-dotenv==1.2.5
 openrouter==1.3.356
 httpx==0.29.0
 pydantic==2.14.4
+langsmith==0.18.3
+langchain-core==1.9.7
+langchain-google-genai==4.6.1

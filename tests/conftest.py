@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from langsmith import utils as langsmith_utils
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 # Al importar servicios se carga .env, que puede pisar DATABASE_URL.
@@ -17,9 +18,23 @@ URL_ORIGINAL = os.environ["DATABASE_URL"]
 # Mismo servidor y usuario, pero siempre con la base de pruebas.
 os.environ["DATABASE_URL"] = make_conninfo(URL_ORIGINAL, dbname=BASE_TEST)
 
-# Evita enviar trazas a LangSmith si .env lo tiene activado.
-for variable in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING", "LANGCHAIN_TRACING_V2"):
-    os.environ[variable] = "false"
+VARIABLES_TRAZAS = (
+    "LANGSMITH_TRACING",
+    "LANGSMITH_TRACING_V2",
+    "LANGCHAIN_TRACING",
+    "LANGCHAIN_TRACING_V2",
+)
+
+
+def desactivar_trazas():
+    """Evita enviar trazas a LangSmith, aunque .env lo tenga activado."""
+    for variable in VARIABLES_TRAZAS:
+        os.environ[variable] = "false"
+    # LangSmith recuerda los valores que ya leyó: hay que hacer que los lea de nuevo.
+    langsmith_utils.get_env_var.cache_clear()
+
+
+desactivar_trazas()
 
 
 class ServiciosFalsos:
