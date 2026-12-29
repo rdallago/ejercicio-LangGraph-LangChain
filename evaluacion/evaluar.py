@@ -10,33 +10,54 @@ import re
 import sys
 import time
 from contextlib import contextmanager
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Thread
 from typing import NamedTuple
 
 import httpx
 from langchain_core.tracers.context import collect_runs
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError, GoogleAPIError
 from langchain_openrouter import ChatOpenRouter
 from langsmith import Client, trace, tracing_context
 from openrouter.errors import NoResponseError, OpenRouterError
+from openrouter.utils import RetryConfig
 
 from app import servicios  # también carga .env
 from app.grafo import clasificar, redactar
 
-# Juez fijo y gratuito: 31B, de otra empresa que los modelos vistos en la app.
-JUEZ = "google/gemma-4-31b-it:free"
+# Juez fijo, con plan gratuito y directo en la API de Google. La app no lo usa.
+JUEZ = "gemini-3.5-flash-lite"
+
+URL_GOOGLE = "https://generativelanguage.googleapis.com"
 
 CASOS = Path(__file__).with_name("casos.json")
 DATASET = "asistente-audios-borradores"
 PAUSA = 4  # segundos entre llamadas: el límite gratuito es de 20 por minuto
-LLAMADAS_POR_CASO = 3  # clasificar, redactar y juzgar
+ESPERA_429 = 20  # segundos antes de reintentar si el juez está saturado
+LIMITE_LLAMADA = 120  # segundos en total para cada llamada a un modelo
+LIMITE_GUARDADO = 15  # segundos en total para guardar las notas de un caso en LangSmith
+LIMITE_CIERRE = 30  # segundos en total para cerrar el experimento en LangSmith
+
+# Quién responde cada paso, y cuántas llamadas puede hacer un caso como máximo.
+SERVICIOS = {"clasificar": "OpenRouter", "redactar": "OpenRouter", "juzgar": "Google"}
+MAXIMO_POR_CASO = {"OpenRouter": 2, "Google": 2}  # Google: el juez y un posible reintento
 
 CRITERIOS = ("no_inventa_datos", "no_promete", "rol_correcto")
 METRICAS = ("intencion_correcta", *CRITERIOS)
 
 # langchain-openrouter usa ValueError cuando OpenRouter contesta 200 con un error adentro.
-ERRORES_EXTERNOS = (OpenRouterError, NoResponseError, httpx.HTTPError, ValueError)
+ERRORES_GOOGLE = (ChatGoogleGenerativeAIError, GoogleAPIError)
+ERRORES_EXTERNOS = (
+    OpenRouterError,
+    NoResponseError,
+    httpx.HTTPError,
+    ValueError,
+    *ERRORES_GOOGLE,
+)
 
 PROMPT_JUEZ = """Evaluás borradores de respuesta. Vas a recibir un JSON con dos textos:
 - "mensaje": lo que escribió una persona a un consultorio.
@@ -77,22 +98,110 @@ class Resultado:
 
 
 def normalizar(modelo: str) -> str:
-    """Quita ":free" y la fecha final, que OpenRouter agrega a veces."""
-    return re.sub(r"-\d{8}$", "", modelo.lower().removesuffix(":free"))
+    """Quita la empresa, ":free" y la fecha final, que OpenRouter agrega a veces."""
+    nombre = modelo.lower().split("/")[-1]
+    return re.sub(r"-\d{8}$", "", nombre.removesuffix(":free"))
 
 
 # --- Llamadas a los modelos ---
 
 
+def crear_juez(url: str = URL_GOOGLE) -> ChatGoogleGenerativeAI:
+    """Crea el juez, directo en la API de Google y con un solo pedido por llamada."""
+    return ChatGoogleGenerativeAI(
+        model=JUEZ,
+        google_api_key=os.environ["GEMINI_API_KEY"],
+        base_url=url,
+        vertexai=False,
+        max_output_tokens=2000,
+        timeout=90,
+        max_retries=1,  # 1 es un solo intento; con 0, la librería usa sus reintentos
+    )
+
+
+def crear_modelo_app(**opciones) -> ChatOpenRouter:
+    """Crea un modelo de OpenRouter que hace un solo pedido por llamada."""
+    modelo = ChatOpenRouter(max_retries=0, **opciones)
+    # max_retries=0 no alcanza: sin esto, la librería de OpenRouter reintenta
+    # los errores 5XX y de conexión durante hasta una hora.
+    modelo.client.sdk_configuration.retry_config = RetryConfig("none", None, False)
+    return modelo
+
+
 class Corte(Exception):
-    """No tiene sentido seguir: se agotó el límite o la key no sirve."""
+    """No hay que seguir: se agotó el límite, la key no sirve o se cortó con Ctrl+C."""
+
+
+class TiempoVencido(Exception):
+    """Algo tardó más que su límite total."""
+
+
+def con_limite(funcion, segundos: float):
+    """Ejecuta funcion y deja de esperarla cuando se cumple el tiempo total.
+
+    El timeout de la conexión no alcanza: se reinicia cada vez que llega algún dato.
+    """
+    salida = {}
+
+    def ejecutar():
+        try:
+            salida["valor"] = funcion()
+        except BaseException as error:
+            salida["error"] = error
+
+    # daemon=True: si queda colgado, no impide que el programa termine.
+    # copy_context: conserva la traza de LangSmith dentro del hilo.
+    hilo = Thread(target=copy_context().run, args=(ejecutar,), daemon=True)
+    hilo.start()
+    vence = time.monotonic() + segundos
+    # Esperas cortas: en Windows, una larga no deja que Ctrl+C actúe enseguida.
+    while hilo.is_alive() and (resto := vence - time.monotonic()) > 0:
+        hilo.join(min(resto, 0.2))
+    if "error" in salida:
+        raise salida["error"]
+    if "valor" not in salida:
+        raise TiempoVencido(f"No terminó en {segundos:g} segundos.")
+    return salida["valor"]
+
+
+def error_de_google(error: Exception) -> dict:
+    """Lo que informó Google. A veces está en el error original (__cause__)."""
+    for origen in (error, error.__cause__):
+        detalles = getattr(origen, "details", None)
+        if isinstance(detalles, dict) and isinstance(detalles.get("error"), dict):
+            return detalles["error"]
+    return {}
+
+
+def cuotas_superadas(datos: dict) -> list[str]:
+    """Nombres de los límites de Google, por ejemplo ...PerDay... o ...PerMinute..."""
+    return [
+        violacion["quotaId"]
+        for detalle in datos.get("details") or []
+        for violacion in detalle.get("violations") or []
+        if violacion.get("quotaId")
+    ]
+
+
+def codigo_http(error: Exception) -> int | None:
+    if isinstance(error, ERRORES_GOOGLE):
+        return error_de_google(error).get("code")
+    return getattr(error, "status_code", None)
 
 
 def motivo_de_corte(error: Exception) -> str | None:
     texto = str(error)
+    codigo = codigo_http(error)
+    if isinstance(error, ERRORES_GOOGLE):
+        motivo = None
+        if any("PerDay" in cuota for cuota in cuotas_superadas(error_de_google(error))):
+            motivo = "Se agotó el límite diario de Google. Se renueva a la medianoche de California."
+        elif codigo in (401, 403) or "API_KEY_INVALID" in texto:
+            motivo = "Google rechazó la key. Revisá GEMINI_API_KEY."
+        return motivo and f"{motivo} {detalle_del_error(error)}"
+
     if "free-models-per-day" in texto:
         return "Se agotó el límite gratuito diario de OpenRouter. Se renueva a las 00:00 UTC."
-    codigo = getattr(error, "status_code", None)
     if codigo == 402:
         return "OpenRouter rechazó la llamada por falta de saldo."
     if codigo == 401:
@@ -100,37 +209,112 @@ def motivo_de_corte(error: Exception) -> str | None:
     return None
 
 
+def es_429(error: Exception) -> bool:
+    # El segundo caso es un 200 con el error adentro.
+    return codigo_http(error) == 429 or "(code: 429)" in str(error)
+
+
+def detalle_del_error(error: Exception) -> str:
+    """Resume el error del servicio, sin links, keys, correos ni ids de la cuenta."""
+    partes = [str(error)]
+    if datos := error_de_google(error):
+        partes = [datos.get("status"), datos.get("message"), *cuotas_superadas(datos)]
+    try:
+        # Solo se toman estos campos: el resto puede traer datos de la cuenta.
+        datos = json.loads(error.body)["error"]
+        extra = datos.get("metadata") or {}
+        cupo = {True: "con tu key propia", False: "con el cupo compartido"}.get(extra.get("is_byok"))
+        partes = [
+            datos.get("message"),
+            extra.get("provider_name"),
+            cupo,
+            extra.get("provider_error_code"),
+            extra.get("raw"),
+        ]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass  # no es un error HTTP de OpenRouter o no trae JSON
+    texto = " | ".join(str(parte) for parte in partes if parte)
+    texto = re.sub(r"https?://\S+", "[link]", texto)
+    texto = re.sub(r"\S+@\S+", "[correo]", texto)
+    texto = re.sub(r"\b(?:sk|user|org|key)[-_][\w-]+", "[oculto]", texto)
+    texto = re.sub(r"\bAIza[\w-]+|\bAQ\.[\w-]+|\bprojects?[/ ]\d+", "[oculto]", texto)
+    texto = " ".join(texto.split())
+    if len(texto) > 1500:  # por si llega una página HTML entera
+        texto = texto[:1500] + "..."
+    codigo = codigo_http(error)
+    nombre = type(error).__name__ + (f" {codigo}" if codigo else "")
+    return f"{nombre}: {texto}" if texto else nombre
+
+
 class Llamador:
     """Hace una llamada por vez, con una pausa entre ellas, y las cuenta."""
 
     def __init__(self, pausa: float = PAUSA):
         self.pausa = pausa
-        self.cantidad = 0
+        self.hechas = dict.fromkeys(MAXIMO_POR_CASO, 0)  # servicio -> llamadas
 
-    def __call__(self, resultado: Resultado, paso: str, funcion, entrada):
-        if self.cantidad:
-            time.sleep(self.pausa)
-        self.cantidad += 1
+    @property
+    def cantidad(self) -> int:
+        return sum(self.hechas.values())
+
+    def con_reintento(self, resultado: Resultado, paso: str, funcion, entrada):
+        """Si el modelo está saturado (429), espera y prueba una sola vez más."""
+        try:
+            return self(resultado, paso, funcion, entrada)
+        except ERRORES_EXTERNOS as error:
+            if not es_429(error):
+                raise
+        avisar(f"{paso}: modelo saturado (429). Espero {ESPERA_429} segundos y reintento.")
+        return self(resultado, paso, funcion, entrada, pausa=ESPERA_429)
+
+    def __call__(self, resultado: Resultado, paso: str, funcion, entrada, pausa=None):
+        try:
+            if self.cantidad:
+                time.sleep(self.pausa if pausa is None else pausa)
+            return self.llamar(resultado, paso, funcion, entrada)
+        except KeyboardInterrupt:
+            raise Corte("Se interrumpió con Ctrl+C.") from None
+
+    def llamar(self, resultado: Resultado, paso: str, funcion, entrada):
+        self.hechas[SERVICIOS[paso]] += 1
+        avisar(f"{paso}: empieza")
         inicio = time.perf_counter()
+        final = "interrumpido"
         try:
             # collect_runs permite saber qué modelo respondió, sin cambiar la app.
             with collect_runs() as registro:
-                salida = funcion(entrada)
+                salida = con_limite(lambda: funcion(entrada), LIMITE_LLAMADA)
+            modelo = modelo_que_respondio(registro.traced_runs)
+            resultado.modelos[paso] = modelo
+            final = f"listo, respondió {modelo}"
+            return salida
+        except TiempoVencido:
+            final = "sin respuesta, se venció el tiempo"
+            raise
         except ERRORES_EXTERNOS as error:
+            final = f"falló ({type(error).__name__})"
             if motivo := motivo_de_corte(error):
                 raise Corte(motivo) from None
             raise
         finally:
-            resultado.segundos += time.perf_counter() - inicio  # no incluye las pausas
-        resultado.modelos[paso] = modelo_que_respondio(registro.traced_runs)
-        return salida
+            segundos = time.perf_counter() - inicio
+            resultado.segundos += segundos  # no incluye las pausas
+            avisar(f"{paso}: {final} ({segundos:.1f} s)")
+
+
+def avisar(texto: str) -> None:
+    print(f"  {texto}", flush=True)
 
 
 def modelo_que_respondio(ejecuciones) -> str:
     for ejecucion in ejecuciones:
-        datos = (ejecucion.outputs or {}).get("llm_output") or {}
-        if datos.get("model_name"):
-            return datos["model_name"]
+        salida = ejecucion.outputs or {}
+        if nombre := (salida.get("llm_output") or {}).get("model_name"):
+            return nombre  # OpenRouter lo informa acá
+        for generacion in (salida.get("generations") or [[]])[0]:
+            datos = generacion["message"]["kwargs"].get("response_metadata") or {}
+            if datos.get("model_name"):
+                return datos["model_name"]  # y Google, en el mensaje
     return "desconocido"
 
 
@@ -149,13 +333,15 @@ def generar(caso: dict, llamar: Llamador) -> Resultado:
     except Corte as corte:
         resultado.corte = str(corte)
     except ERRORES_EXTERNOS as error:
-        resultado.error = type(error).__name__
+        resultado.error = detalle_del_error(error)
+    except TiempoVencido as error:
+        resultado.error = str(error)
     return resultado
 
 
 def calificar(resultado: Resultado, juez, llamar: Llamador) -> None:
     """Completa las notas: la intención por código y el resto con el juez."""
-    problema = resultado.corte or (resultado.error and f"Falló el modelo: {resultado.error}")
+    problema = resultado.corte or (resultado.error and f"Falló el modelo. {resultado.error}")
     esperada = resultado.caso["intencion"]
     if resultado.intencion is None:
         resultado.notas["intencion_correcta"] = Nota(None, problema)
@@ -170,7 +356,7 @@ def calificar(resultado: Resultado, juez, llamar: Llamador) -> None:
         return
 
     try:
-        respuesta = llamar(
+        respuesta = llamar.con_reintento(
             resultado, "juzgar", juez.invoke, mensajes_para_el_juez(resultado)
         )
         resultado.notas |= leer_veredicto(respuesta.text)
@@ -178,7 +364,10 @@ def calificar(resultado: Resultado, juez, llamar: Llamador) -> None:
         resultado.corte = str(corte)
         resultado.notas |= {criterio: Nota(None, str(corte)) for criterio in CRITERIOS}
     except ERRORES_EXTERNOS as error:
-        motivo = f"Falló el juez: {type(error).__name__}"
+        motivo = f"Falló el juez. {detalle_del_error(error)}"
+        resultado.notas |= {criterio: Nota(None, motivo) for criterio in CRITERIOS}
+    except TiempoVencido as error:
+        motivo = f"Falló el juez. {error}"
         resultado.notas |= {criterio: Nota(None, motivo) for criterio in CRITERIOS}
 
 
@@ -287,7 +476,7 @@ class Experimento:
             )
 
     def terminar(self) -> None:
-        self.client.flush(timeout=30)
+        self.client.flush(timeout=LIMITE_CIERRE / 2)  # deja tiempo para lo que sigue
         self.client.update_project(self.proyecto.id, end_time=datetime.now(timezone.utc))
 
 
@@ -311,9 +500,21 @@ def correr(casos: list[dict], juez, llamar: Llamador, experimento, resultados: l
         with experimento.registrar_juez():
             calificar(resultado, juez, llamar)
         resultados.append(resultado)
-        experimento.guardar(ejecucion, resultado)
+        guardar_notas(experimento, ejecucion, resultado)
         if resultado.corte:
             return
+
+
+def guardar_notas(experimento, ejecucion, resultado: Resultado) -> None:
+    """Si LangSmith falla o no responde, avisa y la corrida sigue."""
+    try:
+        con_limite(lambda: experimento.guardar(ejecucion, resultado), LIMITE_GUARDADO)
+    except Exception as error:
+        avisar(f"LangSmith: no se pudieron guardar las notas ({type(error).__name__})")
+
+
+def contar(llamadas: dict[str, int]) -> str:
+    return ", ".join(f"{cantidad} a {servicio}" for servicio, cantidad in llamadas.items())
 
 
 def armar_informe(resultados: list[Resultado], total: int) -> str:
@@ -329,13 +530,16 @@ def armar_informe(resultados: list[Resultado], total: int) -> str:
 
     for titulo, valor in (("Fallaron", False), ("Sin evaluar", None)):
         lineas += ["", f"{titulo}:"]
-        detalle = [
-            f"- {r.caso['id']} / {metrica}: {nota.motivo}"
-            for r in resultados
-            for metrica, nota in r.notas.items()
-            if nota.cumple is valor
-        ]
-        lineas += detalle or ["- ninguno"]
+        # Si varias métricas de un caso tienen el mismo motivo, va una sola vez.
+        detalle: dict[tuple, list[str]] = {}
+        for r in resultados:
+            for metrica, nota in r.notas.items():
+                if nota.cumple is valor:
+                    detalle.setdefault((r.caso["id"], nota.motivo), []).append(metrica)
+        lineas += [
+            f"- {caso} / {', '.join(metricas)}: {motivo}"
+            for (caso, motivo), metricas in detalle.items()
+        ] or ["- ninguno"]
 
     lineas += ["", "Modelo que respondió en cada paso y tiempo (sin contar las pausas):"]
     for r in resultados:
@@ -347,6 +551,20 @@ def armar_informe(resultados: list[Resultado], total: int) -> str:
     completos = sum(not r.corte for r in resultados)
     lineas += ["", f"Casos completos: {completos} de {total}. Juez: {JUEZ}"]
     return "\n".join(lineas)
+
+
+def cerrar(experimento) -> None:
+    """Termina de enviar los datos a LangSmith, sin esperar más de LIMITE_CIERRE."""
+    print(f"\nCerrando el experimento en LangSmith ({LIMITE_CIERRE} segundos como máximo)...", flush=True)
+    try:
+        con_limite(experimento.terminar, LIMITE_CIERRE)
+        print("Experimento cerrado.")
+    except TiempoVencido:
+        print("LangSmith no respondió a tiempo: puede faltar algún dato. El informe de arriba está completo.")
+    except KeyboardInterrupt:
+        print("Cierre interrumpido: en LangSmith puede faltar algún dato.")
+    except Exception as error:
+        print(f"No se pudo cerrar el experimento en LangSmith ({type(error).__name__}).")
 
 
 def leer_argumentos(argumentos=None):
@@ -366,22 +584,21 @@ def main() -> int:
     limite = leer_argumentos().limite
     todos = json.loads(CASOS.read_text(encoding="utf-8"))
     casos = todos[:limite]
-    print(f"Casos: {len(casos)}. Llamadas a OpenRouter: {len(casos) * LLAMADAS_POR_CASO} como máximo.")
+    maximo = {servicio: len(casos) * cantidad for servicio, cantidad in MAXIMO_POR_CASO.items()}
+    print(f"Casos: {len(casos)}. Llamadas como máximo: {contar(maximo)}.")
 
-    if not os.getenv("LANGSMITH_API_KEY"):
-        print("Falta LANGSMITH_API_KEY en .env.")
+    faltan = [k for k in ("OPENROUTER_API_KEY", "GEMINI_API_KEY", "LANGSMITH_API_KEY") if not os.getenv(k)]
+    if faltan:
+        print(f"Falta completar en .env: {', '.join(faltan)}. No se hizo ninguna llamada.")
         return 1
 
-    # Sin reintentos automáticos, para no superar el máximo de llamadas anunciado.
-    servicios.modelo = ChatOpenRouter(
+    # El mismo modelo de la app, pero sin reintentos: así se respeta el máximo anunciado.
+    servicios.modelo = crear_modelo_app(
         model=servicios.MODELO,
         max_tokens=servicios.modelo.max_tokens,
         timeout=servicios.modelo.request_timeout,
-        max_retries=0,
     )
-    juez = ChatOpenRouter(
-        model=JUEZ, temperature=0, max_tokens=2000, timeout=90_000, max_retries=0
-    )
+    juez = crear_juez()
 
     try:
         experimento = Experimento(Client(), todos)
@@ -395,25 +612,22 @@ def main() -> int:
     interrumpida = False
     try:
         correr(casos, juez, llamar, experimento, resultados)
-    except KeyboardInterrupt:
+    except KeyboardInterrupt:  # Ctrl+C fuera de una llamada a un modelo
         interrumpida = True
-    finally:
-        try:
-            experimento.terminar()
-        except Exception as error:
-            print(f"No se pudo cerrar el experimento en LangSmith ({type(error).__name__}).")
 
+    # Primero el informe: si LangSmith falla, los resultados ya están en pantalla.
     print(armar_informe(resultados, len(casos)))
-    print(f"Llamadas hechas: {llamar.cantidad}. Tiempo total: {time.perf_counter() - inicio:.0f} s.")
+    print(f"Llamadas hechas: {contar(llamar.hechas)}. Tiempo total: {time.perf_counter() - inicio:.0f} s.")
     print(f"Experimento en LangSmith: {experimento.nombre} (dataset {DATASET})")
 
     corte = resultados[-1].corte if resultados else None
     if interrumpida:
-        corte = "Interrumpida con Ctrl+C."
+        corte = "Se interrumpió con Ctrl+C."
     if corte:
-        print(f"\nLa evaluación terminó antes: {corte} Lo hecho hasta acá quedó guardado.")
-        return 1
-    return 0
+        print(f"\nLa evaluación terminó antes: {corte} Este informe incluye lo hecho hasta acá.")
+
+    cerrar(experimento)
+    return 1 if corte else 0
 
 
 if __name__ == "__main__":
