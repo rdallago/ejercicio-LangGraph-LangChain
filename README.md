@@ -19,6 +19,16 @@ graph TD
 
 El estado se guarda en PostgreSQL después de cada paso. Por eso una revisión pendiente sigue ahí aunque se reinicie la app.
 
+## Cómo se ve
+
+**1. Primer borrador.** Preguntan el precio y si atienden por obra social. La app no lo sabe: deja esos datos entre corchetes en lugar de inventarlos.
+
+![Respuesta de la API con el estado esperando_revision y un borrador que dice "La consulta sale [precio]", con las opciones de obra social también entre corchetes](docs/img/borrador-inicial.png)
+
+**2. Borrador corregido.** Una persona pide un cambio con los datos que faltaban y el borrador se completa. Queda otra vez en espera de revisión.
+
+![Respuesta de la API con un cambio registrado y el borrador completo: "La consulta sale $80.000. Por ahora no atendemos por obra social."](docs/img/borrador-corregido.png)
+
 ## Tecnologías
 
 | Tecnología | Para qué se usa |
