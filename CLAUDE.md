@@ -35,7 +35,8 @@ Para evaluar, seguí la skill `evaluar-borradores`.
 
 - **El juez es distinto de los modelos de la app**, para que ninguno se evalúe a sí mismo. La app usa OpenRouter; el juez, la API de Google.
 - **La evaluación desactiva los reintentos ocultos de las librerías.** Con OpenRouter, `max_retries=0` no alcanza; con Google, un solo intento es `max_retries=1`. El único reintento es el nuestro, del juez, ante un 429 que no sea del límite diario.
-- **Cada llamada de la evaluación tiene un límite total de 120 segundos, por reloj.** El timeout de la conexión no alcanza, porque se reinicia cuando llega algún dato.
+- **La app usa un solo modelo gratuito, fijo en `MODELO`** (`app/servicios.py`). La evaluación usa el mismo.
+- **Cada llamada a un modelo tiene un límite total por reloj:** 60 segundos para el de la app, con sus reintentos, y 120 para el juez. El timeout de la conexión no alcanza, porque se reinicia cuando llega algún dato.
 
 ## Reglas
 
