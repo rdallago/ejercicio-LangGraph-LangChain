@@ -122,6 +122,31 @@ Los resultados se ven en la consola y en LangSmith, en el dataset `asistente-aud
 
 En el plan gratuito, Google puede usar lo que recibe para mejorar sus productos. Usá solo mensajes inventados, como los de `casos.json`.
 
+## Resultados de la evaluación
+
+Comparación entre elegir cualquier modelo gratuito (`openrouter/free`) y usar siempre el mismo:
+
+| | Antes (29/12/2026) | Después (30/12/2026) |
+|---|---|---|
+| Modelo | `openrouter/free` | `nvidia/nemotron-3.5-super-vl:free` |
+| Límite por llamada al modelo | 120 s | 60 s |
+| Intención correcta | 11/12 | 12/12 |
+| No inventa datos | 9/10 | 11/11 |
+| No promete | 10/10 | 11/11 |
+| Rol correcto | 9/10 | 11/11 |
+| Borradores sin respuesta a tiempo | 1 | 0 |
+
+Después del cambio, el borrador más lento tardó 25,6 segundos.
+
+- **Intención correcta:** la intención detectada es la esperada. Se compara en el código.
+- **No inventa datos:** el borrador no afirma nada que no esté en el mensaje, como precios u horarios.
+- **No promete:** no se compromete a hacer algo después, como avisar o llamar.
+- **Rol correcto:** responde como quien recibió el mensaje, no como quien lo envió.
+
+Los últimos tres los decide el juez, `gemini-3.5-flash-lite`, y solo cuentan los borradores que pudo evaluar. Por eso el total no es 12: un caso no necesita respuesta y, antes del cambio, otro se quedó sin borrador.
+
+Es una sola corrida por modelo, con 12 casos inventados: sirve como orientación, no como prueba de que un modelo sea mejor.
+
 ## Límites conocidos
 
 - **No tiene login:** cualquiera que acceda a la API puede usarla. Está pensada para correr en tu computadora.
