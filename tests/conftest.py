@@ -1,5 +1,6 @@
 import os
 from contextlib import contextmanager
+from threading import Event
 
 import psycopg
 import pytest
@@ -68,6 +69,14 @@ def falsos(monkeypatch):
     monkeypatch.setattr(servicios, "groq", None)
     monkeypatch.setattr(servicios, "modelo", None)
     return falsos
+
+
+@pytest.fixture
+def colgado():
+    """Una función que nunca responde. Al final de la prueba se libera su hilo."""
+    fin = Event()
+    yield lambda *_: fin.wait()
+    fin.set()
 
 
 def verificar_base():

@@ -27,7 +27,7 @@ El estado se guarda en PostgreSQL después de cada paso. Por eso una revisión p
 | LangGraph | Pasos del flujo, pausa y reanudación |
 | LangChain (`langchain-openrouter`) | Conexión con el modelo de lenguaje |
 | Groq (`whisper-large-v3`) | Transcripción del audio |
-| OpenRouter | Clasificación y redacción, con modelos gratuitos |
+| OpenRouter | Clasificación y redacción, siempre con `nvidia/nemotron-3.5-super-vl:free` (se cambia en `MODELO`, en `app/servicios.py`) |
 | PostgreSQL | Guarda el estado de cada audio |
 | Docker Compose | Levanta PostgreSQL |
 
@@ -105,7 +105,7 @@ No llaman a Groq ni a OpenRouter: sus respuestas están simuladas. Usan una base
 
 ## Evaluar los borradores
 
-`gemini-3.5-flash-lite`, de Google, hace de juez sobre 12 mensajes inventados ([evaluacion/casos.json](evaluacion/casos.json)). La app sigue usando OpenRouter. En `.env` necesita las keys de OpenRouter, LangSmith y Google (`GEMINI_API_KEY`, se crea en [Google AI Studio](https://aistudio.google.com/apikey)); no usa Groq ni PostgreSQL.
+`gemini-3.5-flash-lite`, de Google, hace de juez sobre 12 mensajes inventados ([evaluacion/casos.json](evaluacion/casos.json)). Los borradores los escribe el mismo modelo que usa la app. En `.env` necesita las keys de OpenRouter, LangSmith y Google (`GEMINI_API_KEY`, se crea en [Google AI Studio](https://aistudio.google.com/apikey)); no usa Groq ni PostgreSQL.
 
 ```powershell
 .venv\Scripts\python -m evaluacion.evaluar --limite 3
@@ -113,7 +113,7 @@ No llaman a Groq ni a OpenRouter: sus respuestas están simuladas. Usan una base
 
 Sin `--limite` usa los 12 casos. Por caso, hace hasta 2 llamadas a OpenRouter y 2 a Google. La cuenta gratuita de OpenRouter permite 50 por día, compartidas con la app; el límite de Google se ve en AI Studio. Si alguno se agota, termina y conserva lo hecho.
 
-Si el juez supera un límite que no es el diario (429), espera 20 segundos y reintenta una vez. Ningún otro error se reintenta: el caso queda "sin evaluar" con el detalle del error. Cada llamada tiene un límite total de 120 segundos: si se vence, no se reintenta y la corrida sigue.
+Si el juez supera un límite que no es el diario (429), espera 20 segundos y reintenta una vez. Ningún otro error se reintenta: el caso queda "sin evaluar" con el detalle del error. Cada llamada tiene un límite total, de 60 segundos para el modelo de la app y de 120 para el juez: si se vence, no se reintenta y la corrida sigue.
 
 - `intencion_correcta` se compara en el código, sin juez.
 - `no_inventa_datos`, `no_promete` y `rol_correcto` los decide el juez, con un motivo. Si contesta algo inválido, el criterio queda "sin evaluar".
@@ -126,5 +126,5 @@ En el plan gratuito, Google puede usar lo que recibe para mejorar sus productos.
 
 - **No tiene login:** cualquiera que acceda a la API puede usarla. Está pensada para correr en tu computadora.
 - **Un solo proceso:** el control de pedidos simultáneos vive en memoria y no funciona con varios workers.
-- **Demoras:** el modelo gratuito puede tardar o fallar. Si falla, se puede reintentar.
+- **Demoras:** el modelo gratuito puede tardar o fallar. Cada llamada se corta a los 60 segundos, reintentos incluidos, y la API responde 502. Se puede continuar con `/reintentar`.
 - **Audios en silencio:** pueden transcribirse como una frase inventada, por ejemplo "Gracias.". Hay un filtro que descarta los silencios más claros, pero el ruido sin voz puede pasar igual. Por eso una persona revisa cada borrador.

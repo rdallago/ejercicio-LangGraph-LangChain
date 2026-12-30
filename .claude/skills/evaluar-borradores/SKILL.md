@@ -28,7 +28,7 @@ Hace llamadas reales con cupo diario limitado. Las pruebas comunes no miden la c
 6. **Compará con la corrida anterior.** Está en LangSmith, en los experimentos `borradores-<fecha>` del dataset `asistente-audios-borradores`. Si no podés verla, pedile la tabla al usuario. Si no hay una anterior, decilo y no inventes una comparación.
    - Compará solo corridas con los mismos casos: `--limite 1` contra 12 no sirve.
    - Mirá qué casos cambiaron, no solo los porcentajes: con 12, un caso mueve unos 8 puntos.
-   - Fijate qué modelo respondió. `openrouter/free` puede usar otro en cada llamada, así que una diferencia puede venir del modelo y no del prompt.
+   - Fijate qué modelo respondió. La app usa siempre el de `MODELO`, en `app/servicios.py`, pero las corridas viejas usaban `openrouter/free`, que podía cambiar en cada llamada. Si los modelos no coinciden, una diferencia puede venir del modelo y no del prompt.
 
 7. **Informá:** la tabla, los casos que fallaron con su motivo, los modelos, las llamadas usadas y si mejoró, empeoró o no se puede saber.
 
@@ -48,5 +48,5 @@ No repitas la corrida, no cambies de modelo ni de juez y no subas los límites p
 - **429 por minuto o por saturación:** el script ya reintentó una vez si le pasó al juez. Proponé probar más tarde.
 - **429 del límite diario:** la corrida se corta sola y muestra lo hecho. Hay que esperar a que se renueve.
 - **503:** el servicio está saturado o caído. No se reintenta. Proponé otro horario.
-- **Tiempo vencido (120 segundos):** ese paso queda sin evaluar y la corrida sigue. Decí en qué paso fue.
+- **Tiempo vencido (60 segundos el modelo de la app, 120 el juez):** ese paso queda sin evaluar y la corrida sigue. Decí en qué paso fue.
 - **Falta una key o la rechazan:** decí cuál. No abras `.env`: la completa el usuario.

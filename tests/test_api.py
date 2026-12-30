@@ -1,6 +1,9 @@
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+
+from app import grafo, servicios
 
 CAMPOS = {"id", "estado", "transcripcion", "intencion", "borrador", "cambios"}
 
@@ -68,6 +71,25 @@ def test_si_falla_openrouter_devuelve_502_y_se_puede_reintentar(cliente, falsos)
     assert cliente.get(f"/audios/{id}").json()["estado"] == "fallo"
 
     falsos.error = None
+    reintento = cliente.post(f"/audios/{id}/reintentar")
+    assert reintento.status_code == 200
+    assert reintento.json()["estado"] == "esperando_revision"
+
+
+def test_si_el_modelo_no_responde_a_tiempo_devuelve_502_y_se_puede_reintentar(
+    cliente, falsos, monkeypatch, colgado
+):
+    monkeypatch.setattr(servicios, "LIMITE_MODELO", 0.3)
+    monkeypatch.setattr(servicios, "modelo", SimpleNamespace(invoke=colgado))
+    monkeypatch.setattr(grafo, "preguntar", servicios.preguntar)
+    respuesta = subir(cliente)
+    assert respuesta.status_code == 502
+    detalle = respuesta.json()["detail"]
+    assert "El modelo no respondió en 60 segundos" in detalle["mensaje"]
+    id = detalle["id"]
+    assert cliente.get(f"/audios/{id}").json()["estado"] == "fallo"
+
+    monkeypatch.setattr(grafo, "preguntar", falsos.preguntar)
     reintento = cliente.post(f"/audios/{id}/reintentar")
     assert reintento.status_code == 200
     assert reintento.json()["estado"] == "esperando_revision"
